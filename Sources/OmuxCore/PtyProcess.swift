@@ -150,15 +150,36 @@ public final class PtyProcess: @unchecked Sendable {
     /// the program: keep it for as long as the program should run.
     deinit { source.cancel() }
 
+    /// Typed input the program hasn't taken yet, oldest first. Only touched on `queue`.
+    private var pending = Data()
+
     /// Types `data` into the program.
     public func write(_ data: Data) {
-        queue.async { [master] in
-            data.withUnsafeBytes { bytes in
-                var offset = 0
-                while offset < bytes.count {
-                    let sent = Foundation.write(master, bytes.baseAddress! + offset, bytes.count - offset)
-                    if sent > 0 { offset += sent } else if errno != EINTR && errno != EAGAIN { return }
-                }
+        queue.async { [self] in
+            let waiting = !pending.isEmpty
+            pending.append(data)
+            if !waiting { flush() }
+        }
+    }
+
+    /// Writes what the program takes now; the rest is tried again in a moment, not at once in
+    /// a loop: this queue also reads the program's output, and a program held up printing
+    /// never takes more input.
+    private func flush() {
+        while !pending.isEmpty {
+            // A closed terminal's number may already belong to something else.
+            guard !source.isCancelled else { pending = Data(); return }
+            let sent = pending.withUnsafeBytes { Foundation.write(master, $0.baseAddress!, $0.count) }
+            if sent > 0 {
+                pending = pending.dropFirst(sent)
+            } else if sent < 0, errno == EINTR {
+                continue
+            } else if sent < 0, errno == EAGAIN {
+                queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [weak self] in self?.flush() }
+                return
+            } else {
+                pending = Data()
+                return
             }
         }
     }

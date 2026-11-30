@@ -86,4 +86,20 @@ final class PtyProcessTests: XCTestCase {
     func testAProgramThatIsNotThere() {
         XCTAssertThrowsError(try PtyProcess(executable: "/nonexistent/program", environment: [:], onOutput: { _ in }, onExit: { _ in }))
     }
+
+    func testOutputKeepsBeingReadWhileTypedInputWaits() throws {
+        // A paste larger than the terminal takes at once, into a program that prints what it
+        // reads: unless its output is read meanwhile, it stops reading and both sides wait for ever.
+        let (process, out) = try run("stty raw -echo; printf ready; cat")
+        until { out.text.contains("ready") }
+        let paste = (0..<4096).map { String(format: "%05d", $0) + String(repeating: "y", count: 58) + "\n" }.joined() + "end\n"
+        process.write(paste)
+        until(15) { out.text.hasSuffix("end\n") }
+        XCTAssertEqual(out.text.utf8.count, "ready".utf8.count + paste.utf8.count)
+        // Hung up with input still waiting, it ends, and says so.
+        process.write(Data(repeating: UInt8(ascii: "z"), count: 512 << 10))
+        process.terminate()
+        until { out.status != nil }
+        XCTAssertNotNil(out.status)
+    }
 }
