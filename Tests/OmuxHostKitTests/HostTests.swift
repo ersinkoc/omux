@@ -205,6 +205,25 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(stopped.wait(timeout: .now() + 3), .success)
     }
 
+    func testAHostThatStopsLeavesTheSocketOfOneThatStartedSince() throws {
+        // Two hosts started at once: the second replaced the first one's file. The first one
+        // stopping must not take the second one's socket, or its sessions can't be reached.
+        let path = (socket as NSString).deletingLastPathComponent + "/other.sock"
+        let reachable = { (try? UnixSocket.rawConnect(path)).map { close($0); return true } ?? false }
+        let first = try UnixSocket.Listener(path: path) { $0.close() }
+        unlink(path)
+        let second = try UnixSocket.Listener(path: path) { $0.close() }
+        first.stop()
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.02)
+            guard reachable() else { return XCTFail("the running host's socket was removed") }
+        }
+        // Its own it does remove.
+        second.stop()
+        until { !FileManager.default.fileExists(atPath: path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
     /// A request this host has never heard of, from a newer omux, is refused under its own
     /// number at once, not left unanswered.
     func testAnUnknownRequestIsRefusedByNumber() throws {

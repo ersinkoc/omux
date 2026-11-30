@@ -137,6 +137,10 @@ public enum UnixSocket {
             let bound = try UnixSocket.with(path) { bind(descriptor, $0, $1) }
             guard bound == 0 else { let code = errno; close(descriptor); throw Failure.system("bind", code) }
             chmod(path, 0o600)
+            // The file this listener made, told apart from one another host puts at the same path later.
+            var made = stat()
+            lstat(path, &made)
+            let (device, inode) = (made.st_dev, made.st_ino)
             guard listen(descriptor, 16) == 0 else { let code = errno; close(descriptor); throw Failure.system("listen", code) }
             self.path = path
             self.descriptor = descriptor
@@ -146,7 +150,15 @@ public enum UnixSocket {
                 let accepted = accept(descriptor, nil, nil)
                 if accepted >= 0 { onConnection(Connection(input: accepted, output: accepted)) }
             }
-            source.setCancelHandler { close(descriptor); unlink(path) }
+            source.setCancelHandler {
+                close(descriptor)
+                // Only its own: a host that started since may answer at this path now. Its file
+                // can even get this one's inode number back, so one answering is never removed.
+                var now = stat()
+                guard lstat(path, &now) == 0, now.st_dev == device, now.st_ino == inode else { return }
+                if let other = try? UnixSocket.rawConnect(path) { close(other); return }
+                unlink(path)
+            }
             source.resume()
         }
 
