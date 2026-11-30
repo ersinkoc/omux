@@ -41,10 +41,15 @@ public final class Connection: @unchecked Sendable {
                 source.cancel()
             }
         }
-        source.setCancelHandler { [input, output] in
-            closeDescriptor(input)
-            if output != input { closeDescriptor(output) }
-            onClose()
+        source.setCancelHandler { [weak self, writing, input, output] in
+            // Closed on the writing queue, after a write under way, and marked so: what is sent
+            // from now on must not reach this number, which the process hands out again at once.
+            writing.async {
+                self?.closed = true
+                closeDescriptor(input)
+                if output != input { closeDescriptor(output) }
+                onClose()
+            }
         }
         source.resume()
     }

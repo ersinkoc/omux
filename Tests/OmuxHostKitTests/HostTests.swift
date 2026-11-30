@@ -244,4 +244,26 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(out.map(\.id), [1, 2])
         XCTAssertEqual(out.last?.message, .input(session: "ab", data: Data([0, 255, 10])))
     }
+
+    func testAConnectionWritesNothingOnceItsDescriptorsAreClosed() throws {
+        // The other end hangs up while a session it watched still prints. The numbers are free
+        // at once, for the next accept() or terminal: none of that output may land there.
+        var toUs: [Int32] = [0, 0], fromUs: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&toUs), 0)
+        XCTAssertEqual(pipe(&fromUs), 0)
+        let connection = Connection(input: toUs[0], output: fromUs[1])
+        let closed = DispatchSemaphore(value: 0)
+        connection.start(onFrame: { _ in }, onClose: { closed.signal() })
+        close(toUs[1]); close(fromUs[0])
+        XCTAssertEqual(closed.wait(timeout: .now() + 5), .success)
+        // The output's number, reused.
+        var reuse: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&reuse), 0)
+        let reader = dup(reuse[0]); close(reuse[0])
+        if reuse[1] != fromUs[1] { XCTAssertEqual(dup2(reuse[1], fromUs[1]), fromUs[1]); close(reuse[1]) }
+        defer { close(reader); close(fromUs[1]) }
+        for i in 0..<20 { connection.send(["late": i]) }
+        var poller = pollfd(fd: reader, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&poller, 1, 500), 0, "output for a client that left reached a reused descriptor")
+    }
 }
