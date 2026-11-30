@@ -64,6 +64,59 @@ final class PtyProcessTests: XCTestCase {
         XCTAssertEqual(out.status, 128 + 1, "ended by the hang-up signal")
     }
 
+    /// The descriptor numbers open in this process.
+    private func openDescriptors() -> Set<Int32> { Set((0..<Int32(1024)).filter { fcntl($0, F_GETFD) != -1 }) }
+
+    func testAnEndedTerminalsResizeLeavesTheTerminalThatHasItsNumberNow() throws {
+        // Once a program ends its terminal is closed, and the number goes to the next one.
+        let flag = NSTemporaryDirectory() + "omux-pty-\(UInt32.random(in: 0...99999))"
+        defer { unlink(flag) }
+        let (ended, endedOut) = try run("printf ready; while [ ! -e \(flag) ]; do sleep 0.05; done")
+        until { endedOut.text.contains("ready") }
+        let before = openDescriptors()
+        FileManager.default.createFile(atPath: flag, contents: nil)
+        until { endedOut.status != nil && !before.subtracting(openDescriptors()).isEmpty }
+        let (next, nextOut) = try run("trap 'stty size' WINCH; printf ready; while :; do sleep 0.05; done")
+        defer { next.terminate() }
+        until { nextOut.text.contains("ready") }
+        ended.resize(.init(columns: 77, rows: 33))
+        Thread.sleep(forTimeInterval: 0.1)
+        next.resize(.init(columns: 99, rows: 49))
+        until { nextOut.text.contains("49 99") }
+        XCTAssertTrue(nextOut.text.contains("49 99"), nextOut.text)
+        XCTAssertFalse(nextOut.text.contains("33 77"), "an ended terminal's resize reached the next one")
+    }
+
+    func testATerminalLetGoOfEarlyReadsNothingOnceItsProgramEnds() throws {
+        // Letting go closes the terminal; its numbers go to whatever opens next, here a pipe.
+        let flag = NSTemporaryDirectory() + "omux-pty-\(UInt32.random(in: 0...99999))"
+        defer { unlink(flag) }
+        let out = Collected()
+        var before = openDescriptors()
+        do {
+            let process = try PtyProcess(executable: "/bin/sh", arguments: ["-c", "trap '' HUP; printf ready; while [ ! -e \(flag) ]; do sleep 0.05; done"],
+                                         environment: ["PATH": "/usr/bin:/bin"], onOutput: { out.add($0) }, onExit: { out.ended($0) })
+            until { out.text.contains("ready") }
+            before = openDescriptors()
+            _ = process
+        }
+        var freed: Set<Int32> = []
+        until { freed = before.subtracting(openDescriptors()); return !freed.isEmpty }
+        var ends: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&ends), 0)
+        // pipe() may take the freed numbers itself: both ends out of the way first.
+        let (reader, writer) = (fcntl(ends[0], F_DUPFD, 900), fcntl(ends[1], F_DUPFD, 900))
+        close(ends[0]); close(ends[1])
+        for number in freed { dup2(reader, number) }
+        _ = write(writer, "another file's bytes", 20)
+        close(writer)
+        FileManager.default.createFile(atPath: flag, contents: nil)
+        until { out.status != nil }
+        for number in freed { close(number) }
+        close(reader)
+        XCTAssertEqual(out.text, "ready", "a terminal let go of read a file that had taken its number")
+    }
+
     /// Worker threads block nearly every signal, and a program inherits its starter's blocked
     /// signals. Started from one, as the host starts them, it must still hear a hang-up.
     func testAProgramStartedFromAWorkerThreadCanBeHungUpOn() throws {

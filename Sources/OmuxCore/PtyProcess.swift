@@ -139,7 +139,8 @@ public final class PtyProcess: @unchecked Sendable {
             let code = signal == 0 ? (status >> 8) & 0xff : 128 + signal
             // On the reading queue, after what the program last printed: the exit comes last.
             queue.async {
-                _ = drain()
+                // Let go of early, the terminal is closed already, and its number may be another's.
+                if !source.isCancelled { _ = drain() }
                 source.cancel()
                 onExit(code)
             }
@@ -167,7 +168,8 @@ public final class PtyProcess: @unchecked Sendable {
 
     /// Tells the program its terminal is now this big; it gets a window-size signal.
     public func resize(_ size: Size) {
-        queue.async { [master] in Self.setSize(size, on: master) }
+        // Not once the terminal is closed: its number may be another terminal's by then.
+        queue.async { [source, master] in if !source.isCancelled { Self.setSize(size, on: master) } }
     }
 
     /// Hangs up, as closing a terminal window does: the program's whole session is told.
