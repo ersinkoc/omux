@@ -60,7 +60,7 @@ enum RemoteHost {
         H=\(Git.quote(host))
         BIN=\(Git.quote(binaries ?? ""))
         # One question to the machine: what it is, and which host program it has, if any.
-        INFO=$(\(ssh) "$H" 'uname -sm; sha256sum \(remoteBinary) 2>/dev/null | cut -d" " -f1') || { printf "Couldn't reach %s.\\n" "$H"; exit 1; }
+        INFO=$(\(ssh) "$H" \(Git.quote(RemotePath.command("uname -sm; sha256sum \(remoteBinary) 2>/dev/null | cut -d\" \" -f1")))) || { printf "Couldn't reach %s.\\n" "$H"; exit 1; }
         SYS=$(printf '%s\\n' "$INFO" | sed -n 1p)
         HAVE=$(printf '%s\\n' "$INFO" | sed -n 2p)
         case "$SYS" in

@@ -28,6 +28,28 @@ final class RemotePathTests: XCTestCase {
         XCTAssertEqual(check.terminationStatus, 0)
     }
 
+    /// sshd hands the command to the login shell there, as `$SHELL -c`: csh and tcsh as well as
+    /// sh must pass a script through untouched, its standard input and its exit status too.
+    func testACommandMeansTheSameToEveryLoginShell() throws {
+        let script = #"read line; printf '%s|%s|%s\n' "$line" 'it'\''s' "a\\b" 2>/dev/null"# + "\nexit 4"
+        let command = RemotePath.command(script)
+        var tried = 0
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/tcsh", "/bin/csh"] where FileManager.default.isExecutableFile(atPath: shell) {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: shell)
+            process.arguments = ["-c", command]
+            process.standardInput = input; process.standardOutput = output; process.standardError = output
+            try process.run()
+            input.fileHandleForWriting.write(Data("sent $up\n".utf8)); try input.fileHandleForWriting.close()
+            let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(said, "sent $up|it's|a\\b\n", shell)
+            XCTAssertEqual(process.terminationStatus, 4, shell)
+            tried += 1
+        }
+        XCTAssertGreaterThan(tried, 0)
+    }
+
     /// Against a real machine, when one is named: OMUX_LIVE_HOST=devbox swift test --filter RemotePathTests
     func testGitOnALiveMachine() throws {
         guard let host = ProcessInfo.processInfo.environment["OMUX_LIVE_HOST"], !host.isEmpty else { throw XCTSkip("no OMUX_LIVE_HOST") }

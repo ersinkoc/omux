@@ -34,6 +34,14 @@ public enum RemotePath {
         "D=" + Git.quote(path) + "\n" + resolve + "\ncd \"$D\" 2>/dev/null || exit 127\n"
     }
 
+    /// `script` as the command ssh hands the machine. sshd has the user's login shell read it
+    /// first, and csh or tcsh take no newline inside quotes, nor `2>`: so the script goes as
+    /// base64, a word every shell leaves alone, and only sh reads what it says. Its standard
+    /// input stays the command's.
+    public static func command(_ script: String) -> String {
+        #"exec sh -c 'eval "$(printf %s "# + Data(script.utf8).base64EncodedString() + #" | base64 -d)"'"#
+    }
+
     public struct Answer: Sendable {
         public var status: Int32
         public var output: Data
@@ -49,7 +57,7 @@ public enum RemotePath {
     public static func run(_ script: String, on host: String, input: URL? = nil, timeout: Int = 10, deadline: TimeInterval? = nil) -> Answer {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = options + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(timeout)", host, "sh -c " + Git.quote(script)]
+        process.arguments = options + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(timeout)", host, command(script)]
         process.standardInput = input.flatMap { try? FileHandle(forReadingFrom: $0) } ?? FileHandle.nullDevice
         let result = ChildProcess.run(process, timeout: deadline)
         return Answer(status: result.status, output: result.out, error: String(decoding: result.err, as: UTF8.self))
